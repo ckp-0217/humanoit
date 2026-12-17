@@ -205,6 +205,13 @@ export const PATTERN_RULES = [
     `${m[1]} MB 安装程序 + 批准后最多 ${m[2]} MB 编辑器文件`],
   [/^([\d.]+) MB installer · keeps existing packages$/, (m) => `${m[1]} MB 安装程序 · 保留已有资源包`],
   [/^Up to (.+) of editor files$/, (m) => `最多 ${m[1]} 编辑器文件`],
+  [/^Companion installs the Oodle (.+?) decoder from Epic Games if needed\. Missing Python tools download separately\.$/, (m) =>
+    `Companion 将在需要时自动安装来自 Epic Games 的 Oodle ${m[1]} 解码器；缺失的 Python 工具会单独下载。`],
+  [/^Downloading (.+)$/, (m) => `正在下载 ${m[1]}`],
+  [/^Verified (.+)$/, (m) => `已校验 ${m[1]}`],
+  [/^Reused (.+)$/, (m) => `已复用缓存 ${m[1]}`],
+  [/^Fitting (.+)$/, (m) => `正在拟合 ${m[1]}`],
+  [/^Installing Python (.+)$/, (m) => `正在安装 Python ${m[1]}`],
   [/^(.+) · Optional$/, (m, l) => `${capLookup(m[1], l)} · 可选`],
   [/^(.+) · Packages$/, (m, l) => `${capLookup(m[1], l)} · 资源包`],
 
