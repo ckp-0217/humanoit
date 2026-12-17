@@ -1,0 +1,84 @@
+/* Minimal-intrusion Simplified Chinese localization styles. */
+
+html[lang="zh-CN"] {
+  --pg-interface-font: "IBM Plex Sans", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+}
+
+/* Visual-only text overlay for DOM nodes whose .textContent is checked by
+   60fps update loops or active-state comparisons (e.g. Persp/Ortho, Off/Guide/Auto,
+   Simulate/Pause). Original textContent stays intact for upstream logic. */
+html[lang="zh-CN"] .i18n-visual[data-i18n-label] {
+  font-size: 0 !important;
+  line-height: 1 !important;
+}
+
+html[lang="zh-CN"] .i18n-visual[data-i18n-label]::after {
+  content: attr(data-i18n-label);
+  font-size: var(--i18n-font-size, 12px);
+  line-height: 1.25;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+/* Compact language switcher button in top bar */
+.i18n-lang-btn {
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.i18n-lang-btn svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  opacity: 0.85;
+}
+
+/* Welcome launcher footer language switcher */
+.i18n-welcome-lang {
+  margin-left: auto;
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--pg-text-2, #aaa198);
+  border: 1px solid var(--pg-border, #393330);
+  border-radius: 4px;
+  background: var(--pg-raised, #302b27);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.i18n-welcome-lang:hover {
+  color: var(--pg-text, #e7e1d9);
+  border-color: var(--pg-border-2, #443b35);
+  background: var(--pg-hover, #36312d);
+}
+
+/* Settings -> Editor injected language block */
+.i18n-settings-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line, #393330);
+}
+
+/* Pack fallback screen switcher */
+.i18n-pack-lang {
+  margin-top: 14px;
+  display: flex;
+  justify-content: center;
+}
+
+/* Slight CJK typography polish: prevent awkward character breaks on short rail labels */
+html[lang="zh-CN"] .library-entry {
+  font-size: 11.5px;
+  letter-spacing: 0.01em;
+}
+
+html[lang="zh-CN"] .choose button {
+  font-size: 12px;
+}

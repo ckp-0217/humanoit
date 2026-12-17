@@ -1,3 +1,4 @@
+import './i18n/index.js'
 import {startUsage} from './platform/web/usage.js'
 
 // Check for the licensed local pack before evaluating any dependent modules.
