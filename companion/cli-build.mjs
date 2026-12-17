@@ -47,5 +47,5 @@ export async function buildCli(emit,origin){
     const item={platform:'cli',arch:'any',label:'Node.js',file,size:source.length,sha256,installerSha256}
     emit({type:'asset',fileName:'companion/'+file,source})
     emit({type:'asset',fileName:'companion/manifest.json',source:JSON.stringify({protocol:1,downloads:[item]})})
-  }finally{await rm(temp,{recursive:true,force:true})}
+  }finally{await rm(temp,{recursive:true,force:true,maxRetries:10,retryDelay:150}).catch(()=>{})}
 }
