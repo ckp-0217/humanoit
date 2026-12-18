@@ -1,6 +1,6 @@
 // Minimal-intrusion DOM localization engine for Humanoit.
-// Translates rendered UI text & attributes via a lightweight MutationObserver layer
-// without modifying upstream UI modules, while protecting logic-sensitive DOM nodes.
+// Translates rendered UI text & attributes via a lightweight, cached MutationObserver
+// layer without modifying upstream UI modules, while protecting logic-sensitive DOM nodes.
 
 export const STORAGE_KEY = 'humanoit.ui.locale'
 export const DEFAULT_LOCALE = 'zh-CN'
@@ -11,30 +11,19 @@ const PROTECTED_ARIA_SELECTORS = new Set(['Pose', 'Selected joint'])
 const TAB_OVERRIDES = {
   Body: {Height: '身高'},
   Hands: {Ring: '无名指'},
-  Feet: {Tapered: '渐短型（埃及脚）'},
-  Face: {Bow: '唇峰', Tapered: '收尖', Center: '居中', Straight: '平直', Point: '控制点'},
+  Feet: {Tapered: '渐短型（埃及脚）', Arch: '足弓'},
+  Face: {Bow: '唇峰', Tapered: '收尖', Center: '居中', Straight: '平直', Point: '控制点', Arch: '眉弓'},
   Eyes: {'New pattern': '随机纹理'},
-  Hair: {Guides: '引导线', Center: '中分', Mask: '遮罩', Cut: '剪裁'},
+  Hair: {Guides: '引导线', Center: '中分', Mask: '遮罩', Cut: '剪裁', Arch: '眉弓'},
   Clothing: {'New pattern': '新建版片', Bow: '蝴蝶结', Straight: '拉直', Cut: '裁切'},
   Dynamics: {Ring: '束环'},
   Animation: {Idle: '待机'},
 }
 
-function getContextOverride(core, el) {
-  if (!el || !core) return null
-  if (el.closest?.('.preview-diagnostics')) {
-    if (core === 'Idle') return '空闲'
-    if (core === 'Frame') return '帧耗时'
-  }
-  if (el.closest?.('.digit-library, .digit-measure, .hand-detail')) {
-    if (core === 'Ring') return '无名指'
-  }
-  const activeTab = document.querySelector('.mode-tabs [aria-pressed="true"]')?.dataset?.id
-  if (activeTab && TAB_OVERRIDES[activeTab]?.[core]) {
-    return TAB_OVERRIDES[activeTab][core]
-  }
-  return null
-}
+const AMBIGUOUS_KEYS = new Set([
+  'Height', 'Ring', 'Tapered', 'Bow', 'Center', 'Straight', 'Point',
+  'New pattern', 'Guides', 'Mask', 'Cut', 'Idle', 'Frame', 'Arch',
+])
 
 // Elements whose textContent is checked by 60fps render loops or active-state
 // comparisons (`btn.textContent === mode`, `el.textContent !== label`).
@@ -47,12 +36,15 @@ const VISUAL_OVERLAY_SELECTORS = [
   '.dynamic-toggle > span',
   '.zoom-readout > span',
   '.preview-diagnostics .preview-metrics span',
-  '.bal-mode button',
+  '.bal-mode button > span',
   '.bal-actions button > span',
   '.clothing-tools button > span',
-  'dialog.groom-clean .groom-row button',
-  '#app[data-entry="face"] aside > div > button',
+  'dialog.groom-clean .groom-row button > span',
+  '#app[data-entry="face"] aside > div > button > span',
 ].join(',')
+
+const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'CODE', 'PRE', 'NOSCRIPT', 'CANVAS'])
+const SVG_NS = 'http://www.w3.org/2000/svg'
 
 // Containers holding user-generated names, file paths, code, or i18n switchers.
 const SKIP_ANCESTOR_SELECTOR = [
@@ -76,8 +68,6 @@ const LOCATION_TRANSLATABLE = new Set([
   'Access required',
 ])
 
-const ATTR_NAMES = ['title', 'placeholder', 'aria-label']
-
 const SKIP_STRING_RE = /^[\s\d.,:;+\-*/%°×()[\]{}<>|&^~!?—–−•·#]+$/
 const FILE_PATH_RE = /^(?:[A-Za-z]:\\|~\/|\/|\.\.?\/|https?:\/\/|file:\/\/)/
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/
@@ -89,6 +79,7 @@ const HAS_LATIN_RE = /[A-Za-z]/
  * @param {string} raw
  * @param {Map<string, string>} dict
  * @param {Array<[RegExp, Function]>} rules
+ * @param {((s: string) => string | null) | null} [contextLookup]
  * @returns {string}
  */
 export function translateString(raw, dict, rules = [], contextLookup = null) {
@@ -167,8 +158,7 @@ export function resolveInitialLocale(search = '', storage = null) {
 }
 
 function createGlobeSvg() {
-  const ns = 'http://www.w3.org/2000/svg'
-  const svg = document.createElementNS(ns, 'svg')
+  const svg = document.createElementNS(SVG_NS, 'svg')
   svg.setAttribute('viewBox', '0 0 24 24')
   svg.setAttribute('fill', 'none')
   svg.setAttribute('stroke', 'currentColor')
@@ -176,16 +166,34 @@ function createGlobeSvg() {
   svg.setAttribute('stroke-linecap', 'round')
   svg.setAttribute('stroke-linejoin', 'round')
   svg.setAttribute('aria-hidden', 'true')
-  const circle = document.createElementNS(ns, 'circle')
+  const circle = document.createElementNS(SVG_NS, 'circle')
   circle.setAttribute('cx', '12')
   circle.setAttribute('cy', '12')
   circle.setAttribute('r', '10')
-  const p1 = document.createElementNS(ns, 'path')
+  const p1 = document.createElementNS(SVG_NS, 'path')
   p1.setAttribute('d', 'M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20')
-  const p2 = document.createElementNS(ns, 'path')
+  const p2 = document.createElementNS(SVG_NS, 'path')
   p2.setAttribute('d', 'M2 12h20')
   svg.append(circle, p1, p2)
   return svg
+}
+
+function pruneNestedRoots(elements) {
+  if (elements.size <= 1) return [...elements]
+  const out = []
+  for (const el of elements) {
+    let p = el.parentElement
+    let covered = false
+    while (p) {
+      if (elements.has(p)) {
+        covered = true
+        break
+      }
+      p = p.parentElement
+    }
+    if (!covered) out.push(el)
+  }
+  return out
 }
 
 export function startDomI18n({dict, rules}) {
@@ -198,8 +206,13 @@ export function startDomI18n({dict, rules}) {
 
   let locale = resolveInitialLocale(window.location?.search || '', window.localStorage)
   let applying = false
+  let activeTabCache = ''
   let originalTitle = document.title
   let lastAppliedTitle = ''
+
+  // Bounded translation cache to avoid re-running 140+ regex rules on repeated labels
+  const translateCache = new Map()
+  const MAX_CACHE = 4096
 
   const textOriginals = new WeakMap()
   const textApplied = new WeakMap()
@@ -208,16 +221,55 @@ export function startDomI18n({dict, rules}) {
   const searchOriginals = new WeakMap()
   const settingsWired = new WeakSet()
 
-  const translate = (raw) => (locale === 'zh-CN' ? translateString(raw, dict, rules) : raw)
+  function refreshActiveTab() {
+    activeTabCache = document.querySelector('.mode-tabs [aria-pressed="true"]')?.dataset?.id || ''
+  }
+
+  function contextOverrideFor(core, el) {
+    if (!AMBIGUOUS_KEYS.has(core)) return null
+    if (el) {
+      if (core === 'Idle' || core === 'Frame') {
+        if (el.closest?.('.preview-diagnostics')) return core === 'Idle' ? '空闲' : '帧耗时'
+      }
+      if (core === 'Ring' && el.closest?.('.digit-library, .digit-measure, .hand-detail')) {
+        return '无名指'
+      }
+    }
+    if (activeTabCache && TAB_OVERRIDES[activeTabCache]?.[core]) {
+      return TAB_OVERRIDES[activeTabCache][core]
+    }
+    return null
+  }
+
+  function translateCached(raw, el) {
+    if (locale !== 'zh-CN' || !raw || !HAS_LATIN_RE.test(raw)) return raw
+    const trimmed = raw.trim()
+    if (!trimmed) return raw
+
+    // Fast path for ambiguous single words that depend on element/tab context
+    if (AMBIGUOUS_KEYS.has(trimmed)) {
+      const ov = contextOverrideFor(trimmed, el)
+      if (ov) return raw.replace(trimmed, ov)
+    }
+
+    const cacheKey = `${activeTabCache}\0${raw}`
+    let hit = translateCache.get(cacheKey)
+    if (hit !== undefined) return hit
+
+    hit = translateString(raw, dict, rules, (s) => contextOverrideFor(s, el))
+    if (translateCache.size >= MAX_CACHE) translateCache.clear()
+    translateCache.set(cacheKey, hit)
+    return hit
+  }
 
   function applyDocumentLang() {
-    document.documentElement.lang = locale
-    document.documentElement.dataset.locale = locale
+    if (document.documentElement.lang !== locale) document.documentElement.lang = locale
+    if (document.documentElement.dataset.locale !== locale) document.documentElement.dataset.locale = locale
     const currentTitle = document.title
     if (currentTitle !== lastAppliedTitle) {
       originalTitle = reverseDict.get(currentTitle) || currentTitle
     }
-    const nextTitle = locale === 'zh-CN' ? translateString(originalTitle, dict, rules) : originalTitle
+    const nextTitle = locale === 'zh-CN' ? translateCached(originalTitle, null) : originalTitle
     if (document.title !== nextTitle) {
       lastAppliedTitle = nextTitle
       document.title = nextTitle
@@ -226,15 +278,12 @@ export function startDomI18n({dict, rules}) {
     }
   }
 
-  function isSkippedNode(node) {
-    const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement
-    if (!el) return true
+  function isSkippedElement(el) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return true
+    if (SKIP_TAGS.has(el.tagName)) return true
+    if (el.hasAttribute('data-i18n-ignore')) return true
+    if (el.namespaceURI === SVG_NS && el.tagName !== 'title') return true
     if (el.closest(SKIP_ANCESTOR_SELECTOR)) return true
-    // `.pg-project-location` holds dynamic folder paths, except known placeholder messages
-    if (el.closest('.pg-project-location')) {
-      const txt = (node.nodeType === Node.TEXT_NODE ? node.nodeValue : el.textContent || '').trim()
-      if (!LOCATION_TRANSLATABLE.has(txt) && !reverseDict.has(txt)) return true
-    }
     return false
   }
 
@@ -249,36 +298,31 @@ export function startDomI18n({dict, rules}) {
 
   function syncVisualOverlay(el) {
     const raw = (el.textContent || '').trim()
-    if (!raw) {
-      el.removeAttribute('data-i18n-label')
-      el.classList.remove('i18n-visual')
+    if (!raw || locale !== 'zh-CN') {
+      if (el.hasAttribute('data-i18n-label')) el.removeAttribute('data-i18n-label')
+      if (el.classList.contains('i18n-visual')) el.classList.remove('i18n-visual')
       return
     }
-    if (locale !== 'zh-CN') {
-      el.removeAttribute('data-i18n-label')
-      el.classList.remove('i18n-visual')
-      return
-    }
-    const translated = translateString(raw, dict, rules, (s) => getContextOverride(s, el))
+    const translated = translateCached(raw, el)
     if (translated && translated !== raw) {
-      if (!el.classList.contains('i18n-visual')) {
-        const fs = window.getComputedStyle(el).fontSize
-        if (fs && fs !== '0px') el.style.setProperty('--i18n-font-size', fs)
-        el.classList.add('i18n-visual')
-      }
-      if (el.getAttribute('data-i18n-label') !== translated) {
-        el.setAttribute('data-i18n-label', translated)
-      }
+      if (!el.classList.contains('i18n-visual')) el.classList.add('i18n-visual')
+      if (el.getAttribute('data-i18n-label') !== translated) el.setAttribute('data-i18n-label', translated)
     } else {
-      el.removeAttribute('data-i18n-label')
-      el.classList.remove('i18n-visual')
+      if (el.hasAttribute('data-i18n-label')) el.removeAttribute('data-i18n-label')
+      if (el.classList.contains('i18n-visual')) el.classList.remove('i18n-visual')
     }
   }
 
   function processTextNode(node) {
-    if (isSkippedNode(node)) return
     const parent = node.parentElement
     if (!parent) return
+    if (SKIP_TAGS.has(parent.tagName)) return
+    if (parent.closest(SKIP_ANCESTOR_SELECTOR)) return
+
+    if (parent.closest('.pg-project-location')) {
+      const txt = (node.nodeValue || '').trim()
+      if (!LOCATION_TRANSLATABLE.has(txt) && !reverseDict.has(txt)) return
+    }
 
     if (isVisualOverlayTarget(parent)) {
       syncVisualOverlay(parent)
@@ -297,51 +341,75 @@ export function startDomI18n({dict, rules}) {
     }
 
     const orig = textOriginals.get(node)
-    const next = locale === 'zh-CN' ? translateString(orig, dict, rules, (s) => getContextOverride(s, parent)) : orig
+    const next = locale === 'zh-CN' ? translateCached(orig, parent) : orig
     textApplied.set(node, next)
     if (node.nodeValue !== next) {
       node.nodeValue = next
     }
   }
 
-  function processAttributes(el) {
-    if (el.nodeType !== Node.ELEMENT_NODE) return
+  function translateSingleAttr(el, attr) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return
+    if (!el.hasAttribute(attr)) return
     if (el.closest('[data-i18n-ignore]')) return
 
+    const current = el.getAttribute(attr)
+    if (!current) return
+
+    // Protect upstream querySelector('select[aria-label="Pose"]') and '[aria-label="Selected joint"]'
+    if (attr === 'aria-label' && el.tagName === 'SELECT' && PROTECTED_ARIA_SELECTORS.has(current)) return
+
     let origMap = attrOriginals.get(el)
+    if (attr === 'aria-label' && el.tagName === 'SELECT' && origMap && PROTECTED_ARIA_SELECTORS.has(origMap.get(attr))) return
+
+    // Skip user project titles and high-frequency 60fps elements (translated on hover only for title)
+    if (attr === 'title' && el.matches('.pg-project-tab-name, .pg-welcome-project-row, .pg-project-option, .pg-swatch')) return
+
     let appliedMap = attrApplied.get(el)
+    if (!origMap) {
+      origMap = new Map()
+      attrOriginals.set(el, origMap)
+    }
+    if (!appliedMap) {
+      appliedMap = new Map()
+      attrApplied.set(el, appliedMap)
+    }
 
-    for (const attr of ATTR_NAMES) {
-      if (!el.hasAttribute(attr)) continue
-      const current = el.getAttribute(attr)
-      if (!current) continue
+    if (!origMap.has(attr) || (appliedMap.has(attr) && current !== appliedMap.get(attr))) {
+      const recovered = reverseDict.get(current.trim())
+      origMap.set(attr, recovered || current)
+    }
 
-      // Protect upstream querySelector('select[aria-label="Pose"]') and '[aria-label="Selected joint"]'
-      if (attr === 'aria-label' && el.tagName === 'SELECT' && PROTECTED_ARIA_SELECTORS.has(current)) continue
-      if (attr === 'aria-label' && el.tagName === 'SELECT' && origMap && PROTECTED_ARIA_SELECTORS.has(origMap.get(attr))) continue
+    const orig = origMap.get(attr)
+    const next = locale === 'zh-CN' ? translateCached(orig, el) : orig
+    appliedMap.set(attr, next)
+    if (current !== next) {
+      el.setAttribute(attr, next)
+    }
+  }
 
-      // Skip user project titles in project tabs & launcher rows
-      if (attr === 'title' && el.matches('.pg-project-tab-name, .pg-welcome-project-row, .pg-project-option, .pg-swatch')) continue
-
-      if (!origMap) {
-        origMap = new Map()
-        attrOriginals.set(el, origMap)
-      }
-      if (!appliedMap) {
-        appliedMap = new Map()
-        attrApplied.set(el, appliedMap)
-      }
-
-      if (!origMap.has(attr) || (appliedMap.has(attr) && current !== appliedMap.get(attr))) {
-        const recovered = reverseDict.get(current.trim())
-        origMap.set(attr, recovered || current)
-      }
-
-      const orig = origMap.get(attr)
-      const next = locale === 'zh-CN' ? translateString(orig, dict, rules, (s) => getContextOverride(s, el)) : orig
-      appliedMap.set(attr, next)
-      if (current !== next) {
-        el.setAttribute(attr, next)
+  // During tree walks, only translate attributes that are immediately visible or needed
+  // for accessibility on key controls (placeholder, progressbar/dialog/nav/icon-only button aria-label).
+  // `title` tooltips are translated lazily on pointerover/focusin to avoid 60fps ping-pong and
+  // thousands of offscreen attribute mutations on large slider panels.
+  function processElementAttrs(el) {
+    if (el.hasAttribute('placeholder')) {
+      translateSingleAttr(el, 'placeholder')
+    }
+    if (el.hasAttribute('aria-label')) {
+      const tag = el.tagName
+      if (
+        tag === 'DIALOG' ||
+        tag === 'PROGRESS' ||
+        tag === 'NAV' ||
+        tag === 'ASIDE' ||
+        tag === 'SECTION' ||
+        (tag === 'INPUT' && (el.type === 'search' || el.type === 'checkbox')) ||
+        (tag === 'BUTTON' && el.classList.contains('tool')) ||
+        (tag === 'BUTTON' && el.classList.contains('mode')) ||
+        (tag === 'BUTTON' && el.classList.contains('pg-app-btn'))
+      ) {
+        translateSingleAttr(el, 'aria-label')
       }
     }
   }
@@ -350,10 +418,10 @@ export function startDomI18n({dict, rules}) {
     if (!root || root.nodeType !== Node.ELEMENT_NODE) return
     const rows = root.matches?.('.param,.axes,.sk-row,.read-row,.color-row')
       ? [root]
-      : [...root.querySelectorAll('.param,.axes,.sk-row,.read-row,.color-row')]
+      : root.querySelectorAll('.param,.axes,.sk-row,.read-row,.color-row')
     for (const row of rows) {
+      const labelEl = row.querySelector('label,.line-label,.metric-name')
       if (!searchOriginals.has(row)) {
-        const labelEl = row.querySelector('label,.line-label,.metric-name')
         const rawLabel = labelEl?.firstChild?.nodeType === Node.TEXT_NODE
           ? (textOriginals.get(labelEl.firstChild) ?? labelEl.textContent)
           : (labelEl?.textContent || '')
@@ -364,14 +432,14 @@ export function startDomI18n({dict, rules}) {
       }
       const meta = searchOriginals.get(row)
       if (locale === 'zh-CN') {
-        const zhLabel = row.querySelector('label,.line-label,.metric-name')?.textContent || ''
+        const zhLabel = labelEl?.textContent || ''
         const combined = `${meta.base} ${zhLabel}`.trim()
         if (combined && row.dataset.search !== combined) {
           row.dataset.search = combined
         }
       } else if (meta.hadAttr) {
         if (row.dataset.search !== meta.base) row.dataset.search = meta.base
-      } else {
+      } else if (row.hasAttribute('data-search')) {
         delete row.dataset.search
       }
     }
@@ -385,9 +453,6 @@ export function startDomI18n({dict, rules}) {
     if (!input || !tree || !content) return
     settingsWired.add(dialog)
 
-    // Bubble-phase listener runs right after upstream `input.oninput = filter`.
-    // When the query contains non-ASCII characters (e.g. Chinese), enhance filtering
-    // using live translated panel & button text so Settings search works in both languages.
     input.addEventListener('input', () => {
       const rawQuery = input.value.trim().toLowerCase()
       if (!rawQuery || /^[\x00-\x7F]+$/.test(rawQuery)) return
@@ -435,19 +500,24 @@ export function startDomI18n({dict, rules}) {
 
   function updateSwitcherLabels() {
     const isZh = locale === 'zh-CN'
+    const labelText = isZh ? '中文' : 'EN'
+    const tipText = isZh ? '切换界面语言 (简体中文 / English)' : 'Switch interface language (English / 简体中文)'
     for (const btn of document.querySelectorAll('[data-i18n-switcher="toggle"]')) {
       const span = btn.querySelector('span')
-      if (span) span.textContent = isZh ? '中文' : 'EN'
-      btn.title = isZh ? '切换界面语言 (简体中文 / English)' : 'Switch interface language (English / 简体中文)'
-      btn.setAttribute('aria-label', btn.title)
+      if (span && span.textContent !== labelText) span.textContent = labelText
+      if (btn.title !== tipText) btn.title = tipText
+      if (btn.getAttribute('aria-label') !== tipText) btn.setAttribute('aria-label', tipText)
     }
+    const headingText = isZh ? '界面语言' : 'Interface language'
+    const hintText = isZh ? '即时切换界面语言，不影响当前角色编辑状态。' : 'Switch the interface language immediately without reloading.'
     for (const seg of document.querySelectorAll('[data-i18n-switcher="segmented"]')) {
       const heading = seg.querySelector('h3')
       const hint = seg.querySelector('.hint')
-      if (heading) heading.textContent = isZh ? '界面语言' : 'Interface language'
-      if (hint) hint.textContent = isZh ? '即时切换界面语言，不影响当前角色编辑状态。' : 'Switch the interface language immediately without reloading.'
+      if (heading && heading.textContent !== headingText) heading.textContent = headingText
+      if (hint && hint.textContent !== hintText) hint.textContent = hintText
       for (const b of seg.querySelectorAll('button[data-lang]')) {
-        b.setAttribute('aria-pressed', String(b.dataset.lang === locale))
+        const pressed = String(b.dataset.lang === locale)
+        if (b.getAttribute('aria-pressed') !== pressed) b.setAttribute('aria-pressed', pressed)
       }
     }
   }
@@ -465,23 +535,27 @@ export function startDomI18n({dict, rules}) {
   }
 
   function ensureSwitchers(scope = document) {
+    let mounted = false
+
     // 1. Editor top bar
-    const appActions = scope.querySelector?.('.pg-app-actions') || (scope.matches?.('.pg-app-actions') ? scope : null)
+    const appActions = scope.matches?.('.pg-app-actions') ? scope : scope.querySelector?.('.pg-app-actions')
     if (appActions && !appActions.querySelector('[data-i18n-switcher="toggle"]')) {
       const btn = makeToggleButton('pg-app-btn i18n-lang-btn')
       const settingsBtn = appActions.querySelector('[aria-label="Settings"], [aria-label="设置"]')
       if (settingsBtn) settingsBtn.before(btn)
       else appActions.append(btn)
+      mounted = true
     }
 
     // 2. Welcome launcher footer
-    const welcomeFoot = scope.querySelector?.('.pg-welcome-foot') || (scope.matches?.('.pg-welcome-foot') ? scope : null)
+    const welcomeFoot = scope.matches?.('.pg-welcome-foot') ? scope : scope.querySelector?.('.pg-welcome-foot')
     if (welcomeFoot && !welcomeFoot.querySelector('[data-i18n-switcher="toggle"]')) {
       welcomeFoot.append(makeToggleButton('i18n-welcome-lang'))
+      mounted = true
     }
 
     // 3. Settings -> Editor page
-    const settingsEditor = scope.querySelector?.('.settings-editor') || (scope.matches?.('.settings-editor') ? scope : null)
+    const settingsEditor = scope.matches?.('.settings-editor') ? scope : scope.querySelector?.('.settings-editor')
     if (settingsEditor && !settingsEditor.querySelector('[data-i18n-switcher="segmented"]')) {
       const block = document.createElement('div')
       block.className = 'i18n-settings-block'
@@ -508,29 +582,48 @@ export function startDomI18n({dict, rules}) {
       hint.className = 'hint'
       block.append(h3, choose, hint)
       settingsEditor.prepend(block)
+      mounted = true
     }
 
     // 4. Settings dialog bilingual search
-    const settingsDialog = scope.querySelector?.('dialog.settings-window') || (scope.matches?.('dialog.settings-window') ? scope : null)
+    const settingsDialog = scope.matches?.('dialog.settings-window') ? scope : scope.querySelector?.('dialog.settings-window')
     if (settingsDialog) wireBilingualSettingsSearch(settingsDialog)
 
     // 5. Fallback pack-message panel
-    const packPanel = scope.querySelector?.('.pack-message') || (scope.matches?.('.pack-message') ? scope : null)
+    const packPanel = scope.matches?.('.pack-message') ? scope : scope.querySelector?.('.pack-message')
     if (packPanel && !packPanel.querySelector('[data-i18n-switcher="toggle"]')) {
       const wrap = document.createElement('div')
       wrap.className = 'i18n-pack-lang'
       wrap.dataset.i18nIgnore = ''
       wrap.append(makeToggleButton('i18n-welcome-lang'))
       packPanel.append(wrap)
+      mounted = true
     }
 
     // 6. Body Studio / Face Studio secondary entrypoints
     const bodyHeader = scope.querySelector?.('#app[data-entry="body"] > header, #app[data-entry="lab"] > header')
     if (bodyHeader && !bodyHeader.querySelector('[data-i18n-switcher="toggle"]')) {
       bodyHeader.append(makeToggleButton('i18n-welcome-lang'))
+      mounted = true
     }
 
-    updateSwitcherLabels()
+    if (mounted) updateSwitcherLabels()
+  }
+
+  const treeFilter = {
+    acceptNode(node) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        if (SKIP_TAGS.has(node.tagName)) return NodeFilter.FILTER_REJECT
+        if (node.hasAttribute('data-i18n-ignore')) return NodeFilter.FILTER_REJECT
+        if (node.namespaceURI === SVG_NS && node.tagName !== 'svg' && node.tagName !== 'g' && node.tagName !== 'title') {
+          return NodeFilter.FILTER_REJECT
+        }
+        if (node.namespaceURI === SVG_NS && node.tagName === 'svg' && !node.classList.contains('pg-nav-gizmo-sphere')) {
+          return NodeFilter.FILTER_REJECT
+        }
+      }
+      return NodeFilter.FILTER_ACCEPT
+    },
   }
 
   function processTree(root) {
@@ -542,30 +635,39 @@ export function startDomI18n({dict, rules}) {
     if (root.nodeType !== Node.ELEMENT_NODE && root.nodeType !== Node.DOCUMENT_NODE) return
 
     if (root.nodeType === Node.ELEMENT_NODE) {
-      if (root.closest('[data-i18n-ignore]')) return
-      processAttributes(root)
+      if (isSkippedElement(root)) return
+      processElementAttrs(root)
       if (isVisualOverlayTarget(root)) {
         syncVisualOverlay(root)
       }
     }
 
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT)
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, treeFilter)
     let node
     while ((node = walker.nextNode())) {
       if (node.nodeType === Node.TEXT_NODE) {
         processTextNode(node)
       } else if (node.nodeType === Node.ELEMENT_NODE) {
-        if (node.hasAttribute('data-i18n-ignore')) continue
-        processAttributes(node)
+        processElementAttrs(node)
         if (isVisualOverlayTarget(node)) {
           syncVisualOverlay(node)
         }
       }
     }
 
-    if (root.nodeType === Node.ELEMENT_NODE || root.nodeType === Node.DOCUMENT_NODE) {
-      syncBilingualRowSearch(root.nodeType === Node.DOCUMENT_NODE ? document.body : root)
-      ensureSwitchers(root)
+    if (root.nodeType === Node.ELEMENT_NODE) {
+      syncBilingualRowSearch(root)
+      // Only probe switcher mount points on dialogs, headers, footers, or top-level app containers
+      const tag = root.tagName
+      if (tag === 'DIALOG' || tag === 'HEADER' || tag === 'MAIN' || tag === 'BODY' ||
+          root.classList.contains('pg-project-topbar') || root.classList.contains('pg-app-actions') ||
+          root.classList.contains('pg-welcome-panel') || root.classList.contains('settings-editor') ||
+          root.classList.contains('pack-message')) {
+        ensureSwitchers(root)
+      }
+    } else if (root.nodeType === Node.DOCUMENT_NODE && document.body) {
+      syncBilingualRowSearch(document.body)
+      ensureSwitchers(document)
     }
   }
 
@@ -575,14 +677,26 @@ export function startDomI18n({dict, rules}) {
     try {
       fn()
     } finally {
+      // Discard mutations generated by our own localization writes so the
+      // MutationObserver never self-triggers another microtask pass.
+      observer.takeRecords()
       applying = false
     }
   }
 
   function applyAll() {
     runSafe(() => {
+      refreshActiveTab()
       applyDocumentLang()
-      if (document.body) processTree(document.body)
+      if (document.body) {
+        processTree(document.body)
+        // On explicit locale switch, also restore/re-translate any previously translated title attributes
+        if (locale === 'en') {
+          for (const el of document.querySelectorAll('[title]')) {
+            if (attrOriginals.has(el)) translateSingleAttr(el, 'title')
+          }
+        }
+      }
       updateSwitcherLabels()
     })
   }
@@ -591,6 +705,7 @@ export function startDomI18n({dict, rules}) {
     const normalized = normalizeLocale(next) || DEFAULT_LOCALE
     if (normalized === locale) return locale
     locale = normalized
+    translateCache.clear()
     try {
       window.localStorage.setItem(STORAGE_KEY, locale)
     } catch {}
@@ -603,22 +718,40 @@ export function startDomI18n({dict, rules}) {
     return setLocale(locale === 'zh-CN' ? 'en' : 'zh-CN')
   }
 
-  // Observe all DOM updates (including dialogs, popovers, React portals, dynamic panels, and <title>)
+  // Translate `title` tooltips lazily on hover / focus so mounting 400+ sliders
+  // or running 60fps preview updates costs 0ms and never ping-pongs with upstream code.
+  function translateHoveredTooltip(event) {
+    if (locale !== 'zh-CN') return
+    const target = event.target?.closest?.('[title]')
+    if (!target || target.closest('[data-i18n-ignore]')) return
+    runSafe(() => {
+      refreshActiveTab()
+      translateSingleAttr(target, 'title')
+    })
+  }
+  document.addEventListener('pointerover', translateHoveredTooltip, {passive: true, capture: true})
+  document.addEventListener('focusin', translateHoveredTooltip, {passive: true, capture: true})
+
+  // Observe DOM additions & text updates (no global `attributes` loop on `title`!).
   const observer = new MutationObserver((records) => {
     if (applying) return
     runSafe(() => {
+      refreshActiveTab()
       let titleChanged = false
       const dirtyElements = new Set()
+      const dirtyTexts = new Set()
+      const dirtyVisuals = new Set()
+
       for (const rec of records) {
         if (rec.type === 'characterData') {
           if (rec.target.parentElement?.tagName === 'TITLE') {
             titleChanged = true
           } else {
-            processTextNode(rec.target)
+            dirtyTexts.add(rec.target)
           }
         } else if (rec.type === 'attributes') {
           if (rec.target.nodeType === Node.ELEMENT_NODE) {
-            processAttributes(rec.target)
+            translateSingleAttr(rec.target, rec.attributeName)
           }
         } else if (rec.type === 'childList') {
           if (rec.target.nodeName === 'TITLE') {
@@ -626,19 +759,27 @@ export function startDomI18n({dict, rules}) {
             continue
           }
           if (rec.target.nodeType === Node.ELEMENT_NODE && isVisualOverlayTarget(rec.target)) {
-            syncVisualOverlay(rec.target)
+            dirtyVisuals.add(rec.target)
+            continue
           }
           for (const added of rec.addedNodes) {
             if (added.nodeType === Node.TEXT_NODE) {
-              processTextNode(added)
+              dirtyTexts.add(added)
             } else if (added.nodeType === Node.ELEMENT_NODE) {
               dirtyElements.add(added)
             }
           }
         }
       }
+
       if (titleChanged) applyDocumentLang()
-      for (const el of dirtyElements) {
+      for (const el of dirtyVisuals) {
+        if (el.isConnected) syncVisualOverlay(el)
+      }
+      for (const t of dirtyTexts) {
+        if (t.isConnected) processTextNode(t)
+      }
+      for (const el of pruneNestedRoots(dirtyElements)) {
         if (el.isConnected) processTree(el)
       }
     })
@@ -649,7 +790,7 @@ export function startDomI18n({dict, rules}) {
     subtree: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ATTR_NAMES,
+    attributeFilter: ['placeholder'],
   })
 
   // Initial pass
@@ -662,7 +803,7 @@ export function startDomI18n({dict, rules}) {
     getLocale: () => locale,
     setLocale,
     toggleLocale,
-    translate,
+    translate: (raw) => translateCached(raw, null),
     refresh: applyAll,
     disconnect: () => observer.disconnect(),
   }

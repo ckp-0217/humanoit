@@ -327,7 +327,10 @@ export const PATTERN_RULES = [
   [/^(.+) identity$/, (m, l) => `${capLookup(m[1], l)}形态身份`],
   [/^(.+) stack$/, (m, l) => `${capLookup(m[1], l)}图层栈`],
   [/^(.+) tip$/, (m, l) => `${capLookup(m[1], l)}尖端`],
-  [/^(.+) curve$/, (m, l) => `${capLookup(m[1], l)}曲线`],
+  [/^(.+) curve$/, (m, l) => {
+    const base = l(m[1]) || l(m[1][0].toUpperCase() + m[1].slice(1))
+    return base ? `${base}曲线` : m[0]
+  }],
   [/^(.+) load$/, (m, l) => `${capLookup(m[1], l)}载荷`],
   [/^(.+) sequence$/, (m, l) => `${capLookup(m[1], l)}序列`],
   [/^(.+) animation type$/, (m, l) => `${capLookup(m[1], l)}动画类型`],

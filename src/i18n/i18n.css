@@ -6,7 +6,8 @@ html[lang="zh-CN"] {
 
 /* Visual-only text overlay for DOM nodes whose .textContent is checked by
    60fps update loops or active-state comparisons (e.g. Persp/Ortho, Off/Guide/Auto,
-   Simulate/Pause). Original textContent stays intact for upstream logic. */
+   Simulate/Pause). Original textContent stays intact for upstream logic.
+   Font sizes are declared in CSS so engine.js never triggers getComputedStyle reflows. */
 html[lang="zh-CN"] .i18n-visual[data-i18n-label] {
   font-size: 0 !important;
   line-height: 1 !important;
@@ -14,10 +15,19 @@ html[lang="zh-CN"] .i18n-visual[data-i18n-label] {
 
 html[lang="zh-CN"] .i18n-visual[data-i18n-label]::after {
   content: attr(data-i18n-label);
-  font-size: var(--i18n-font-size, 12px);
+  font-size: 12px;
   line-height: 1.25;
   display: inline-block;
   vertical-align: middle;
+}
+
+html[lang="zh-CN"] .pg-nav-mode.i18n-visual[data-i18n-label]::after {
+  font-size: 10px;
+}
+
+html[lang="zh-CN"] .preview-diagnostics .i18n-visual[data-i18n-label]::after,
+html[lang="zh-CN"] .zoom-readout .i18n-visual[data-i18n-label]::after {
+  font-size: 11px;
 }
 
 /* Compact language switcher button in top bar */
