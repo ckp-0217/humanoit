@@ -43,17 +43,22 @@ const VISUAL_OVERLAY_SELECTORS = [
   '#app[data-entry="face"] aside > div > button > span',
 ].join(',')
 
-const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'CODE', 'PRE', 'NOSCRIPT', 'CANVAS'])
+const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'CODE', 'PRE', 'NOSCRIPT', 'CANVAS', 'FONT'])
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
-// Containers holding user-generated names, file paths, code, or i18n switchers.
+// Containers holding user-generated names, file paths, code, i18n switchers,
+// or third-party browser translation extension wrappers.
 const SKIP_ANCESTOR_SELECTOR = [
   '[data-i18n-ignore]',
+  '[data-immersive-translate-walked]',
+  '.immersive-translate-target-wrapper',
+  '.immersive-translate-target-inner',
   'script',
   'style',
   'textarea',
   'code',
   'pre',
+  'font',
   '.pg-project-tab-name',
   '.pg-welcome-project-name',
   '.pg-welcome-project-path',
@@ -61,6 +66,8 @@ const SKIP_ANCESTOR_SELECTOR = [
   '.pg-project-option',
   '.cloth-name',
 ].join(',')
+
+const HUMANOIT_ROOT_SELECTOR = '#app, dialog, [popover], .pg-floating-panel, .pg-context-menu, .pg-menu, .pack-message'
 
 const LOCATION_TRANSLATABLE = new Set([
   'No Projects folder selected',
@@ -209,8 +216,9 @@ export function startDomI18n({dict, rules}) {
   let activeTabCache = ''
   let originalTitle = document.title
   let lastAppliedTitle = ''
+  let observerActive = false
 
-  // Bounded translation cache to avoid re-running 140+ regex rules on repeated labels
+  // Bounded translation cache to avoid re-running regex rules on repeated labels
   const translateCache = new Map()
   const MAX_CACHE = 4096
 
@@ -219,7 +227,67 @@ export function startDomI18n({dict, rules}) {
   const attrOriginals = new WeakMap()
   const attrApplied = new WeakMap()
   const searchOriginals = new WeakMap()
+  let bilingualIndexed = new WeakSet()
   const settingsWired = new WeakSet()
+
+  // Deadlock & oscillation circuit breakers:
+  // If any external browser extension (e.g. Chrome/Edge Translate, Immersive Translate)
+  // or unexpected upstream loop fights a node >= 6 times in 1s, stop touching that node.
+  let writeTracker = new WeakMap()
+  let oscillatingNodes = new WeakSet()
+  const OSCILLATION_WINDOW_MS = 1000
+  const OSCILLATION_LIMIT = 6
+  const FRAME_BUDGET_MS = 10
+  const STORM_WINDOW_MS = 500
+  const STORM_LIMIT = 40
+  const STORM_COOLDOWN_MS = 120
+
+  const stats = {
+    flushes: 0,
+    nodesProcessed: 0,
+    oscillatingSkipped: 0,
+    stormCooldowns: 0,
+    totalMs: 0,
+  }
+
+  let stormCount = 0
+  let stormWindowStart = 0
+  let stormCooldownUntil = 0
+
+  // Pending queues drained in coalesced rAF/macrotask slices (never synchronously in microtasks)
+  const pendingElements = new Set()
+  const pendingTexts = new Set()
+  const pendingVisuals = new Set()
+  const pendingAttrs = new Map() // Element -> Set<attrName>
+  let pendingTitle = false
+  let flushHandle = 0
+  let flushIsTimeout = false
+
+  function recordWriteAllowed(node) {
+    if (!node) return false
+    if (oscillatingNodes.has(node)) return false
+    const now = performance.now()
+    let rec = writeTracker.get(node)
+    if (!rec || now - rec.since > OSCILLATION_WINDOW_MS) {
+      rec = {count: 1, since: now}
+      writeTracker.set(node, rec)
+      return true
+    }
+    rec.count++
+    if (rec.count >= OSCILLATION_LIMIT) {
+      oscillatingNodes.add(node)
+      stats.oscillatingSkipped++
+      return false
+    }
+    return true
+  }
+
+  function isInHumanoitRoot(node) {
+    if (!node) return false
+    const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement
+    if (!el) return false
+    return !!el.closest?.(HUMANOIT_ROOT_SELECTOR)
+  }
 
   function refreshActiveTab() {
     activeTabCache = document.querySelector('.mode-tabs [aria-pressed="true"]')?.dataset?.id || ''
@@ -246,7 +314,6 @@ export function startDomI18n({dict, rules}) {
     const trimmed = raw.trim()
     if (!trimmed) return raw
 
-    // Fast path for ambiguous single words that depend on element/tab context
     if (AMBIGUOUS_KEYS.has(trimmed)) {
       const ov = contextOverrideFor(trimmed, el)
       if (ov) return raw.replace(trimmed, ov)
@@ -262,9 +329,28 @@ export function startDomI18n({dict, rules}) {
     return hit
   }
 
+  function syncNoTranslateHints() {
+    const html = document.documentElement
+    if (locale === 'zh-CN') {
+      // Prevent Chrome/Edge built-in auto-translate from fighting our DOM localization
+      if (html.getAttribute('translate') !== 'no') html.setAttribute('translate', 'no')
+      if (!html.classList.contains('notranslate')) html.classList.add('notranslate')
+      if (document.head && !document.head.querySelector('meta[name="google"][content="notranslate"]')) {
+        const meta = document.createElement('meta')
+        meta.name = 'google'
+        meta.content = 'notranslate'
+        document.head.append(meta)
+      }
+    } else {
+      if (html.getAttribute('translate') === 'no') html.removeAttribute('translate')
+      if (html.classList.contains('notranslate')) html.classList.remove('notranslate')
+    }
+  }
+
   function applyDocumentLang() {
     if (document.documentElement.lang !== locale) document.documentElement.lang = locale
     if (document.documentElement.dataset.locale !== locale) document.documentElement.dataset.locale = locale
+    syncNoTranslateHints()
     const currentTitle = document.title
     if (currentTitle !== lastAppliedTitle) {
       originalTitle = reverseDict.get(currentTitle) || currentTitle
@@ -280,8 +366,9 @@ export function startDomI18n({dict, rules}) {
 
   function isSkippedElement(el) {
     if (!el || el.nodeType !== Node.ELEMENT_NODE) return true
+    if (oscillatingNodes.has(el)) return true
     if (SKIP_TAGS.has(el.tagName)) return true
-    if (el.hasAttribute('data-i18n-ignore')) return true
+    if (el.hasAttribute('data-i18n-ignore') || el.hasAttribute('data-immersive-translate-walked')) return true
     if (el.namespaceURI === SVG_NS && el.tagName !== 'title') return true
     if (el.closest(SKIP_ANCESTOR_SELECTOR)) return true
     return false
@@ -297,6 +384,7 @@ export function startDomI18n({dict, rules}) {
   }
 
   function syncVisualOverlay(el) {
+    if (oscillatingNodes.has(el)) return
     const raw = (el.textContent || '').trim()
     if (!raw || locale !== 'zh-CN') {
       if (el.hasAttribute('data-i18n-label')) el.removeAttribute('data-i18n-label')
@@ -305,8 +393,12 @@ export function startDomI18n({dict, rules}) {
     }
     const translated = translateCached(raw, el)
     if (translated && translated !== raw) {
-      if (!el.classList.contains('i18n-visual')) el.classList.add('i18n-visual')
-      if (el.getAttribute('data-i18n-label') !== translated) el.setAttribute('data-i18n-label', translated)
+      const needClass = !el.classList.contains('i18n-visual')
+      const needAttr = el.getAttribute('data-i18n-label') !== translated
+      if ((needClass || needAttr) && recordWriteAllowed(el)) {
+        if (needClass) el.classList.add('i18n-visual')
+        if (needAttr) el.setAttribute('data-i18n-label', translated)
+      }
     } else {
       if (el.hasAttribute('data-i18n-label')) el.removeAttribute('data-i18n-label')
       if (el.classList.contains('i18n-visual')) el.classList.remove('i18n-visual')
@@ -314,8 +406,9 @@ export function startDomI18n({dict, rules}) {
   }
 
   function processTextNode(node) {
+    if (oscillatingNodes.has(node)) return
     const parent = node.parentElement
-    if (!parent) return
+    if (!parent || oscillatingNodes.has(parent)) return
     if (SKIP_TAGS.has(parent.tagName)) return
     if (parent.closest(SKIP_ANCESTOR_SELECTOR)) return
 
@@ -343,15 +436,15 @@ export function startDomI18n({dict, rules}) {
     const orig = textOriginals.get(node)
     const next = locale === 'zh-CN' ? translateCached(orig, parent) : orig
     textApplied.set(node, next)
-    if (node.nodeValue !== next) {
+    if (node.nodeValue !== next && recordWriteAllowed(node)) {
       node.nodeValue = next
     }
   }
 
   function translateSingleAttr(el, attr) {
-    if (!el || el.nodeType !== Node.ELEMENT_NODE) return
+    if (!el || el.nodeType !== Node.ELEMENT_NODE || oscillatingNodes.has(el)) return
     if (!el.hasAttribute(attr)) return
-    if (el.closest('[data-i18n-ignore]')) return
+    if (el.closest(SKIP_ANCESTOR_SELECTOR)) return
 
     const current = el.getAttribute(attr)
     if (!current) return
@@ -362,7 +455,6 @@ export function startDomI18n({dict, rules}) {
     let origMap = attrOriginals.get(el)
     if (attr === 'aria-label' && el.tagName === 'SELECT' && origMap && PROTECTED_ARIA_SELECTORS.has(origMap.get(attr))) return
 
-    // Skip user project titles and high-frequency 60fps elements (translated on hover only for title)
     if (attr === 'title' && el.matches('.pg-project-tab-name, .pg-welcome-project-row, .pg-project-option, .pg-swatch')) return
 
     let appliedMap = attrApplied.get(el)
@@ -383,15 +475,13 @@ export function startDomI18n({dict, rules}) {
     const orig = origMap.get(attr)
     const next = locale === 'zh-CN' ? translateCached(orig, el) : orig
     appliedMap.set(attr, next)
-    if (current !== next) {
+    if (current !== next && recordWriteAllowed(el)) {
       el.setAttribute(attr, next)
     }
   }
 
-  // During tree walks, only translate attributes that are immediately visible or needed
-  // for accessibility on key controls (placeholder, progressbar/dialog/nav/icon-only button aria-label).
-  // `title` tooltips are translated lazily on pointerover/focusin to avoid 60fps ping-pong and
-  // thousands of offscreen attribute mutations on large slider panels.
+  // Only translate attributes needed immediately for visible controls or key accessibility.
+  // `title` tooltips are translated lazily on pointerover/focusin.
   function processElementAttrs(el) {
     if (el.hasAttribute('placeholder')) {
       translateSingleAttr(el, 'placeholder')
@@ -405,9 +495,7 @@ export function startDomI18n({dict, rules}) {
         tag === 'ASIDE' ||
         tag === 'SECTION' ||
         (tag === 'INPUT' && (el.type === 'search' || el.type === 'checkbox')) ||
-        (tag === 'BUTTON' && el.classList.contains('tool')) ||
-        (tag === 'BUTTON' && el.classList.contains('mode')) ||
-        (tag === 'BUTTON' && el.classList.contains('pg-app-btn'))
+        (tag === 'BUTTON' && (el.classList.contains('tool') || el.classList.contains('mode') || el.classList.contains('pg-app-btn')))
       ) {
         translateSingleAttr(el, 'aria-label')
       }
@@ -420,6 +508,7 @@ export function startDomI18n({dict, rules}) {
       ? [root]
       : root.querySelectorAll('.param,.axes,.sk-row,.read-row,.color-row')
     for (const row of rows) {
+      if (bilingualIndexed.has(row)) continue
       const labelEl = row.querySelector('label,.line-label,.metric-name')
       if (!searchOriginals.has(row)) {
         const rawLabel = labelEl?.firstChild?.nodeType === Node.TEXT_NODE
@@ -442,6 +531,7 @@ export function startDomI18n({dict, rules}) {
       } else if (row.hasAttribute('data-search')) {
         delete row.dataset.search
       }
+      bilingualIndexed.add(row)
     }
   }
 
@@ -537,7 +627,6 @@ export function startDomI18n({dict, rules}) {
   function ensureSwitchers(scope = document) {
     let mounted = false
 
-    // 1. Editor top bar
     const appActions = scope.matches?.('.pg-app-actions') ? scope : scope.querySelector?.('.pg-app-actions')
     if (appActions && !appActions.querySelector('[data-i18n-switcher="toggle"]')) {
       const btn = makeToggleButton('pg-app-btn i18n-lang-btn')
@@ -547,14 +636,12 @@ export function startDomI18n({dict, rules}) {
       mounted = true
     }
 
-    // 2. Welcome launcher footer
     const welcomeFoot = scope.matches?.('.pg-welcome-foot') ? scope : scope.querySelector?.('.pg-welcome-foot')
     if (welcomeFoot && !welcomeFoot.querySelector('[data-i18n-switcher="toggle"]')) {
       welcomeFoot.append(makeToggleButton('i18n-welcome-lang'))
       mounted = true
     }
 
-    // 3. Settings -> Editor page
     const settingsEditor = scope.matches?.('.settings-editor') ? scope : scope.querySelector?.('.settings-editor')
     if (settingsEditor && !settingsEditor.querySelector('[data-i18n-switcher="segmented"]')) {
       const block = document.createElement('div')
@@ -585,11 +672,9 @@ export function startDomI18n({dict, rules}) {
       mounted = true
     }
 
-    // 4. Settings dialog bilingual search
     const settingsDialog = scope.matches?.('dialog.settings-window') ? scope : scope.querySelector?.('dialog.settings-window')
     if (settingsDialog) wireBilingualSettingsSearch(settingsDialog)
 
-    // 5. Fallback pack-message panel
     const packPanel = scope.matches?.('.pack-message') ? scope : scope.querySelector?.('.pack-message')
     if (packPanel && !packPanel.querySelector('[data-i18n-switcher="toggle"]')) {
       const wrap = document.createElement('div')
@@ -600,7 +685,6 @@ export function startDomI18n({dict, rules}) {
       mounted = true
     }
 
-    // 6. Body Studio / Face Studio secondary entrypoints
     const bodyHeader = scope.querySelector?.('#app[data-entry="body"] > header, #app[data-entry="lab"] > header')
     if (bodyHeader && !bodyHeader.querySelector('[data-i18n-switcher="toggle"]')) {
       bodyHeader.append(makeToggleButton('i18n-welcome-lang'))
@@ -614,7 +698,10 @@ export function startDomI18n({dict, rules}) {
     acceptNode(node) {
       if (node.nodeType === Node.ELEMENT_NODE) {
         if (SKIP_TAGS.has(node.tagName)) return NodeFilter.FILTER_REJECT
-        if (node.hasAttribute('data-i18n-ignore')) return NodeFilter.FILTER_REJECT
+        if (oscillatingNodes.has(node)) return NodeFilter.FILTER_REJECT
+        if (node.hasAttribute('data-i18n-ignore') || node.hasAttribute('data-immersive-translate-walked')) {
+          return NodeFilter.FILTER_REJECT
+        }
         if (node.namespaceURI === SVG_NS && node.tagName !== 'svg' && node.tagName !== 'g' && node.tagName !== 'title') {
           return NodeFilter.FILTER_REJECT
         }
@@ -626,25 +713,48 @@ export function startDomI18n({dict, rules}) {
     },
   }
 
+  function shouldProbeSwitchers(el) {
+    const tag = el.tagName
+    return (
+      tag === 'DIALOG' ||
+      tag === 'HEADER' ||
+      tag === 'MAIN' ||
+      tag === 'BODY' ||
+      el.classList.contains('pg-project-topbar') ||
+      el.classList.contains('pg-app-actions') ||
+      el.classList.contains('pg-welcome-panel') ||
+      el.classList.contains('settings-editor') ||
+      el.classList.contains('settings-page') ||
+      el.classList.contains('settings-content') ||
+      el.classList.contains('pack-message')
+    )
+  }
+
   function processTree(root) {
     if (!root) return
     if (root.nodeType === Node.TEXT_NODE) {
       processTextNode(root)
+      stats.nodesProcessed++
       return
     }
     if (root.nodeType !== Node.ELEMENT_NODE && root.nodeType !== Node.DOCUMENT_NODE) return
 
     if (root.nodeType === Node.ELEMENT_NODE) {
       if (isSkippedElement(root)) return
-      processElementAttrs(root)
-      if (isVisualOverlayTarget(root)) {
-        syncVisualOverlay(root)
+      if (locale === 'zh-CN' || textOriginals.has(root) || attrOriginals.has(root)) {
+        processElementAttrs(root)
+        if (isVisualOverlayTarget(root)) {
+          syncVisualOverlay(root)
+        }
       }
     }
 
+    // In English mode we still mount language switchers if a new header/dialog appears,
+    // without walking arbitrary subtrees unless explicitly restoring via applyAll().
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, treeFilter)
     let node
     while ((node = walker.nextNode())) {
+      stats.nodesProcessed++
       if (node.nodeType === Node.TEXT_NODE) {
         processTextNode(node)
       } else if (node.nodeType === Node.ELEMENT_NODE) {
@@ -656,13 +766,11 @@ export function startDomI18n({dict, rules}) {
     }
 
     if (root.nodeType === Node.ELEMENT_NODE) {
-      syncBilingualRowSearch(root)
-      // Only probe switcher mount points on dialogs, headers, footers, or top-level app containers
-      const tag = root.tagName
-      if (tag === 'DIALOG' || tag === 'HEADER' || tag === 'MAIN' || tag === 'BODY' ||
-          root.classList.contains('pg-project-topbar') || root.classList.contains('pg-app-actions') ||
-          root.classList.contains('pg-welcome-panel') || root.classList.contains('settings-editor') ||
-          root.classList.contains('pack-message')) {
+      if (root.classList.contains('fields') || root.classList.contains('tool-panel') ||
+          root.matches?.('.param,.axes,.sk-row,.read-row,.color-row') || root.tagName === 'MAIN' || root.tagName === 'BODY') {
+        syncBilingualRowSearch(root)
+      }
+      if (shouldProbeSwitchers(root)) {
         ensureSwitchers(root)
       }
     } else if (root.nodeType === Node.DOCUMENT_NODE && document.body) {
@@ -671,31 +779,150 @@ export function startDomI18n({dict, rules}) {
     }
   }
 
+  function drainObservers() {
+    bodyObserver.takeRecords()
+    titleObserver.takeRecords()
+  }
+
   function runSafe(fn) {
     if (applying) return
     applying = true
     try {
       fn()
     } finally {
-      // Discard mutations generated by our own localization writes so the
-      // MutationObserver never self-triggers another microtask pass.
-      observer.takeRecords()
+      drainObservers()
       applying = false
     }
   }
 
+  function clearPending() {
+    pendingElements.clear()
+    pendingTexts.clear()
+    pendingVisuals.clear()
+    pendingAttrs.clear()
+    pendingTitle = false
+    if (flushHandle) {
+      if (flushIsTimeout) clearTimeout(flushHandle)
+      else cancelAnimationFrame(flushHandle)
+      flushHandle = 0
+      flushIsTimeout = false
+    }
+  }
+
+  function hasPendingWork() {
+    return pendingTitle || pendingVisuals.size > 0 || pendingAttrs.size > 0 || pendingTexts.size > 0 || pendingElements.size > 0
+  }
+
+  function scheduleFlush() {
+    if (flushHandle) return
+    const now = performance.now()
+    const inCooldown = now < stormCooldownUntil
+    if (inCooldown || document.hidden || typeof requestAnimationFrame !== 'function') {
+      flushIsTimeout = true
+      const delay = inCooldown ? Math.max(16, Math.ceil(stormCooldownUntil - now)) : 32
+      flushHandle = setTimeout(() => {
+        flushHandle = 0
+        flushIsTimeout = false
+        flushPending()
+      }, delay)
+    } else {
+      flushIsTimeout = false
+      flushHandle = requestAnimationFrame(() => {
+        flushHandle = 0
+        flushPending()
+      })
+    }
+  }
+
+  function flushPending() {
+    if (!hasPendingWork()) return
+    const start = performance.now()
+    stats.flushes++
+
+    runSafe(() => {
+      refreshActiveTab()
+
+      if (pendingTitle) {
+        pendingTitle = false
+        applyDocumentLang()
+      }
+
+      if (locale !== 'zh-CN') {
+        // In English mode, only probe for newly mounted language switcher containers.
+        for (const el of pendingElements) {
+          if (el.isConnected && shouldProbeSwitchers(el)) ensureSwitchers(el)
+        }
+        pendingElements.clear()
+        pendingTexts.clear()
+        pendingVisuals.clear()
+        pendingAttrs.clear()
+        return
+      }
+
+      if (pendingVisuals.size > 0) {
+        const list = [...pendingVisuals]
+        pendingVisuals.clear()
+        for (const el of list) {
+          if (el.isConnected) syncVisualOverlay(el)
+        }
+      }
+
+      if (pendingAttrs.size > 0) {
+        const entries = [...pendingAttrs.entries()]
+        pendingAttrs.clear()
+        for (const [el, attrSet] of entries) {
+          if (!el.isConnected) continue
+          for (const attr of attrSet) translateSingleAttr(el, attr)
+        }
+      }
+
+      if (pendingTexts.size > 0) {
+        for (const t of pendingTexts) {
+          pendingTexts.delete(t)
+          if (t.isConnected) {
+            processTextNode(t)
+            stats.nodesProcessed++
+          }
+          if (performance.now() - start > FRAME_BUDGET_MS) break
+        }
+      }
+
+      if (pendingElements.size > 0 && performance.now() - start <= FRAME_BUDGET_MS) {
+        const roots = pruneNestedRoots(pendingElements)
+        pendingElements.clear()
+        for (let i = 0; i < roots.length; i++) {
+          const el = roots[i]
+          if (el.isConnected) processTree(el)
+          if (i + 1 < roots.length && performance.now() - start > FRAME_BUDGET_MS) {
+            for (let j = i + 1; j < roots.length; j++) pendingElements.add(roots[j])
+            break
+          }
+        }
+      }
+    })
+
+    stats.totalMs += performance.now() - start
+    if (hasPendingWork()) scheduleFlush()
+  }
+
   function applyAll() {
+    clearPending()
+    bilingualIndexed = new WeakSet()
     runSafe(() => {
       refreshActiveTab()
       applyDocumentLang()
       if (document.body) {
-        processTree(document.body)
-        // On explicit locale switch, also restore/re-translate any previously translated title attributes
+        const scope = document.querySelector('#app') || document.body
+        processTree(scope)
+        for (const extra of document.querySelectorAll('body > dialog, body > [popover], body > .pg-floating-panel, body > .pg-context-menu, body > .pack-message')) {
+          processTree(extra)
+        }
         if (locale === 'en') {
           for (const el of document.querySelectorAll('[title]')) {
             if (attrOriginals.has(el)) translateSingleAttr(el, 'title')
           }
         }
+        ensureSwitchers(document)
       }
       updateSwitcherLabels()
     })
@@ -706,10 +933,13 @@ export function startDomI18n({dict, rules}) {
     if (normalized === locale) return locale
     locale = normalized
     translateCache.clear()
+    writeTracker = new WeakMap()
+    oscillatingNodes = new WeakSet()
     try {
       window.localStorage.setItem(STORAGE_KEY, locale)
     } catch {}
     applyAll()
+    syncObservers()
     window.dispatchEvent(new CustomEvent('humanoit-locale-changed', {detail: {locale}}))
     return locale
   }
@@ -723,80 +953,128 @@ export function startDomI18n({dict, rules}) {
   function translateHoveredTooltip(event) {
     if (locale !== 'zh-CN') return
     const target = event.target?.closest?.('[title]')
-    if (!target || target.closest('[data-i18n-ignore]')) return
+    if (!target || oscillatingNodes.has(target) || target.closest(SKIP_ANCESTOR_SELECTOR)) return
+    if (!isInHumanoitRoot(target)) return
     runSafe(() => {
-      refreshActiveTab()
       translateSingleAttr(target, 'title')
     })
   }
   document.addEventListener('pointerover', translateHoveredTooltip, {passive: true, capture: true})
   document.addEventListener('focusin', translateHoveredTooltip, {passive: true, capture: true})
 
-  // Observe DOM additions & text updates (no global `attributes` loop on `title`!).
-  const observer = new MutationObserver((records) => {
-    if (applying) return
-    runSafe(() => {
-      refreshActiveTab()
-      let titleChanged = false
-      const dirtyElements = new Set()
-      const dirtyTexts = new Set()
-      const dirtyVisuals = new Set()
+  function noteMutationBurst() {
+    const now = performance.now()
+    if (now - stormWindowStart > STORM_WINDOW_MS) {
+      stormWindowStart = now
+      stormCount = 1
+    } else {
+      stormCount++
+      if (stormCount === STORM_LIMIT) {
+        stormCooldownUntil = now + STORM_COOLDOWN_MS
+        stats.stormCooldowns++
+      }
+    }
+  }
 
-      for (const rec of records) {
-        if (rec.type === 'characterData') {
-          if (rec.target.parentElement?.tagName === 'TITLE') {
-            titleChanged = true
-          } else {
-            dirtyTexts.add(rec.target)
+  const titleObserver = new MutationObserver(() => {
+    if (applying || locale !== 'zh-CN') return
+    pendingTitle = true
+    scheduleFlush()
+  })
+
+  // Queue-only MutationObserver: NEVER does heavy DOM traversal inside microtasks.
+  // All localization flushes once per animation frame (before paint) with a 10ms budget
+  // and per-node oscillation circuit breakers.
+  const bodyObserver = new MutationObserver((records) => {
+    if (applying) return
+    noteMutationBurst()
+
+    let queued = false
+    for (const rec of records) {
+      if (rec.type === 'characterData') {
+        if (locale !== 'zh-CN') continue
+        if (!oscillatingNodes.has(rec.target) && isInHumanoitRoot(rec.target)) {
+          pendingTexts.add(rec.target)
+          queued = true
+        }
+      } else if (rec.type === 'attributes') {
+        if (locale !== 'zh-CN') continue
+        const el = rec.target
+        if (el.nodeType === Node.ELEMENT_NODE && !oscillatingNodes.has(el) && isInHumanoitRoot(el)) {
+          let set = pendingAttrs.get(el)
+          if (!set) {
+            set = new Set()
+            pendingAttrs.set(el, set)
           }
-        } else if (rec.type === 'attributes') {
-          if (rec.target.nodeType === Node.ELEMENT_NODE) {
-            translateSingleAttr(rec.target, rec.attributeName)
+          set.add(rec.attributeName)
+          queued = true
+        }
+      } else if (rec.type === 'childList') {
+        const target = rec.target
+        if (locale === 'zh-CN' && target.nodeType === Node.ELEMENT_NODE && isVisualOverlayTarget(target)) {
+          if (!oscillatingNodes.has(target)) {
+            pendingVisuals.add(target)
+            queued = true
           }
-        } else if (rec.type === 'childList') {
-          if (rec.target.nodeName === 'TITLE') {
-            titleChanged = true
-            continue
-          }
-          if (rec.target.nodeType === Node.ELEMENT_NODE && isVisualOverlayTarget(rec.target)) {
-            dirtyVisuals.add(rec.target)
-            continue
-          }
-          for (const added of rec.addedNodes) {
-            if (added.nodeType === Node.TEXT_NODE) {
-              dirtyTexts.add(added)
-            } else if (added.nodeType === Node.ELEMENT_NODE) {
-              dirtyElements.add(added)
+          continue
+        }
+        for (const added of rec.addedNodes) {
+          if (added.nodeType === Node.TEXT_NODE) {
+            if (locale === 'zh-CN' && !oscillatingNodes.has(added) && isInHumanoitRoot(added)) {
+              pendingTexts.add(added)
+              queued = true
+            }
+          } else if (added.nodeType === Node.ELEMENT_NODE) {
+            if (SKIP_TAGS.has(added.tagName) || added.namespaceURI === SVG_NS) continue
+            if (!oscillatingNodes.has(added) && isInHumanoitRoot(added)) {
+              pendingElements.add(added)
+              queued = true
             }
           }
         }
       }
+    }
 
-      if (titleChanged) applyDocumentLang()
-      for (const el of dirtyVisuals) {
-        if (el.isConnected) syncVisualOverlay(el)
-      }
-      for (const t of dirtyTexts) {
-        if (t.isConnected) processTextNode(t)
-      }
-      for (const el of pruneNestedRoots(dirtyElements)) {
-        if (el.isConnected) processTree(el)
-      }
-    })
+    if (queued) scheduleFlush()
   })
 
-  observer.observe(document.documentElement, {
-    childList: true,
-    subtree: true,
-    characterData: true,
-    attributes: true,
-    attributeFilter: ['placeholder'],
-  })
+  function syncObservers() {
+    bodyObserver.disconnect()
+    titleObserver.disconnect()
+    observerActive = false
+    if (!document.body) return
 
-  // Initial pass
-  applyAll()
+    if (locale === 'zh-CN') {
+      bodyObserver.observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['placeholder'],
+      })
+      const titleEl = document.querySelector('head > title')
+      if (titleEl) {
+        titleObserver.observe(titleEl, {childList: true, characterData: true, subtree: true})
+      }
+      observerActive = true
+    } else {
+      // In English mode, only watch childList lightly so the language toggle mounts on late headers/dialogs.
+      bodyObserver.observe(document.body, {childList: true, subtree: true})
+      observerActive = true
+    }
+  }
+
+  function init() {
+    applyAll()
+    syncObservers()
+  }
+
+  applyDocumentLang()
+  if (document.body) {
+    init()
+  }
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', applyAll, {once: true})
+    document.addEventListener('DOMContentLoaded', init, {once: true})
   }
 
   const api = {
@@ -805,7 +1083,13 @@ export function startDomI18n({dict, rules}) {
     toggleLocale,
     translate: (raw) => translateCached(raw, null),
     refresh: applyAll,
-    disconnect: () => observer.disconnect(),
+    getStats: () => ({...stats, locale, observerActive}),
+    disconnect: () => {
+      clearPending()
+      bodyObserver.disconnect()
+      titleObserver.disconnect()
+      observerActive = false
+    },
   }
 
   window.__humanoitI18n = api
