@@ -714,4 +714,8 @@ export default {
   'Portrait fringe': '人像边缘碎发',
   'Strands and coverage': '发丝与覆盖度',
   'Swept locks': '斜掠发束',
+  'Shape and thickness': '形状与粗细',
+  'Bob Straight': '直发波波头（Bob Straight）',
+  'Short Casual': '休闲短发（Short Casual）',
+  'Shadow Blonde · Layered Waves': '暗根金发 · 层次波浪卷（Shadow Blonde）',
 }

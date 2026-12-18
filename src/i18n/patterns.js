@@ -184,11 +184,28 @@ export const PATTERN_RULES = [
   [/^Opened the baked surface · ([\d.]+) MiB$/, (m) => `已打开烘焙表面 · ${m[1]} MiB`],
   [/^Baked surface · (.+?) fps$/, (m) => `烘焙表面 · ${m[1]} fps`],
   [/^Clear keys \((\d+)\)$/, (m) => `清除关键帧 (${m[1]})`],
-  [/^Peak indentation ([\d.]+) mm(.*)$/, (m) => `最大压痕 ${m[1]} mm${m[2]}`],
-  [/^Sole samples (\d+) · Finger contacts (\d+)$/, (m) => `脚底采样 ${m[1]} · 手指接触 ${m[2]}`],
+  [/^Peak indentation ([\d.]+) mm(.*)$/, (m) => `最大压痕 ${m[1]} mm${m[2].replace('4× local detail', '4× 局部细节')}`],
+  [/^Sole samples (\d+(?:\s*\/\s*\d+)?) · Finger contacts (\d+)$/, (m) => `脚底采样 ${m[1]} · 手指接触 ${m[2]}`],
   [/^Override (left|right) foot$/i, (m) => `覆盖${SIDE_MAP[m[1]] || m[1]}脚`],
+  [/^Drag on the skin to place the (.+?) ring\. Shift locks the segment\.$/, (m, l) =>
+    `在皮肤上拖拽放置${capLookup(m[1], l)}束环，按住 Shift 锁定该区段。`],
   [/^Drag on the skin to place the (.+?)\. Alt-drag to orbit\.$/, (m, l) =>
     `在皮肤上拖拽以放置${capLookup(m[1], l)}，按住 Alt 拖拽可旋转视角。`],
+  [/^(\d+(?:\.\d+)?)% from crown$/, (m) => `距头顶 ${m[1]}%`],
+  [/^Preset (\d+)$/, (m) => `预设 ${m[1]}`],
+  [/^(.+?) · (L|R)$/, (m, l) => {
+    const base = capLookup(m[1], l)
+    return base !== m[1] ? `${base} · ${m[2] === 'L' ? '左' : '右'}` : m[0]
+  }],
+  [/^Polish applies to (both hands|both feet|all fingernails and toenails)\. (.+)$/, (m, l) => {
+    const tail = m[2]
+      .replace('Adjust the free edge, tilt and taper in each finger section.', '可在各手指分区中调节游离缘、倾角与收尖。')
+      .replace('Adjust raised plates in each toe section.', '可在各脚趾分区中调节立体甲片。')
+      .replace('Hosiery hides the plates.', '穿丝袜时会遮挡甲片。')
+    return `甲油将应用于${capLookup(m[1], l)}。${tail}`
+  }],
+  [/^Local polish affects only the selected raised (fingernail|toenail)s\. Set it to zero to use the shared polish\.$/, (m, l) =>
+    `局部甲油仅作用于所选的立体${capLookup(m[1], l)}；设为 0 则使用全局共享甲油。`],
   [/^(\d+) bounces$/, (m) => `${m[1]} 次反弹`],
   [/^Height ([\d.]+) cm(.*)$/, (m, _l, tr) => `身高 ${m[1]} cm${m[2] ? tr(m[2]) : ''}`],
   [/^Scale ([\d.]+×?)$/, (m) => `缩放 ${m[1]}`],
@@ -205,6 +222,12 @@ export const PATTERN_RULES = [
     `${m[1]} MB 安装程序 + 批准后最多 ${m[2]} MB 编辑器文件`],
   [/^([\d.]+) MB installer · keeps existing packages$/, (m) => `${m[1]} MB 安装程序 · 保留已有资源包`],
   [/^Up to (.+) of editor files$/, (m) => `最多 ${m[1]} 编辑器文件`],
+  [/^Up to ([\d.]+\s*(?:KB|MB|GB|MiB))$/, (m) => `最多 ${m[1]}`],
+  [/^(.+) · v(\d+(?:\.\d+)*)$/, (m, l) => {
+    const base = capLookup(m[1], l)
+    return base !== m[1] ? `${base} · v${m[2]}` : m[0]
+  }],
+  [/^(.+?)Visual C\+\+ runtime(.*)$/, (m) => `${m[1]}Visual C++ 运行库${m[2]}`],
   [/^Companion installs the Oodle (.+?) decoder from Epic Games if needed\. Missing Python tools download separately\.$/, (m) =>
     `Companion 将在需要时自动安装来自 Epic Games 的 Oodle ${m[1]} 解码器；缺失的 Python 工具会单独下载。`],
   [/^Downloading (.+)$/, (m) => `正在下载 ${m[1]}`],
@@ -362,4 +385,50 @@ export const PATTERN_RULES = [
   [/^(.+) fitted · Undo to restore the previous shape\.$/, (m, l) =>
     `已拟合${capLookup(m[1], l)} · 可用撤销恢复先前形态。`],
   [/^Fitted (.+)$/, (m, l) => `已拟合 ${capLookup(m[1], l)}`],
+
+  // MetaHuman skeleton joint display names (Pose -> Skeleton dropdown, preserving original name in parens)
+  [/^(root|pelvis|spine|neck|head|clavicle|upperarm|lowerarm|forearm|hand|wrist|elbow|bicep|thigh|calf|knee|ankle|foot|ball|thumb|index|middle|ring|pinky|bigtoe|indextoe|middletoe|ringtoe|littletoe)((?: [a-zA-Z0-9]+)*)$/, (m) => {
+    const boneMap = {
+      root: '根骨骼', pelvis: '骨盆', spine: '脊柱', neck: '颈部', head: '头部',
+      clavicle: '锁骨', upperarm: '上臂', lowerarm: '前臂', forearm: '前臂', hand: '手部',
+      wrist: '手腕', elbow: '肘部', bicep: '肱二头肌',
+      thigh: '大腿', calf: '小腿', knee: '膝部', ankle: '脚踝', foot: '足部', ball: '前脚掌',
+      thumb: '拇指', index: '食指', middle: '中指', ring: '无名指', pinky: '小指',
+      bigtoe: '大脚趾', indextoe: '二脚趾', middletoe: '中脚趾', ringtoe: '四脚趾', littletoe: '小脚趾',
+    }
+    const modMap = {
+      metacarpal: '掌骨', metatarsal: '跖骨', correctiveRoot: '修正根骨',
+      bck: '后侧', fwd: '前侧', in: '内侧', inn: '内侧', inner: '内侧',
+      out: '外侧', outer: '外侧', lwr: '下侧', side: '侧向',
+      twist: '扭转', twistCor: '扭转修正', bulge: '隆起', half: '半角', slide: '滑移',
+      dip: '远指关节', pip: '近指关节', mcp: '掌指关节', palm: '掌面', palmMid: '掌中',
+      pec: '胸肌', lat: '背阔肌', latissimus: '背阔肌', scap: '肩胛', trapezius: '斜方肌',
+      deltoid: '三角肌', bicep: '肱二头肌', tricep: '肱三头肌',
+      ankle: '脚踝', knee: '膝部', kneeBack: '腘窝', hip: '髋部', wrist: '手腕', elbow: '肘部',
+    }
+    const tokens = m[2] ? m[2].trim().split(' ') : []
+    // Only trigger for multi-token bone names or 'root' so normal English words like 'head'/'hand' stay pure Chinese
+    if (tokens.length === 0 && m[1] !== 'root') return m[0]
+    let side = ''
+    if (tokens.length > 0 && (tokens[tokens.length - 1] === 'l' || tokens[tokens.length - 1] === 'r')) {
+      side = tokens.pop() === 'l' ? '左' : '右'
+    }
+    const base = boneMap[m[1]]
+    if (!base) return m[0]
+    const parts = [side + base]
+    for (let i = 0; i < tokens.length; i++) {
+      const seg = tokens[i]
+      if (seg === 'side' && (tokens[i + 1] === 'out' || tokens[i + 1] === 'inn' || tokens[i + 1] === 'in')) {
+        parts.push(tokens[i + 1] === 'out' ? '外侧' : '内侧')
+        i++
+      } else if (/^\d+$/.test(seg)) {
+        parts.push(seg)
+      } else if (modMap[seg]) {
+        parts.push(modMap[seg])
+      } else {
+        return m[0]
+      }
+    }
+    return `${parts.join(' ')}（${m[0]}）`
+  }],
 ]

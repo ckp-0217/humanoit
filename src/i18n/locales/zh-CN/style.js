@@ -600,4 +600,7 @@ export default {
   'Invalid skin sample dimensions.': '无效的皮肤样本尺寸。',
   'Invalid viewport constraints.': '无效的视口约束。',
   'Invalid viewport size.': '无效的视口尺寸。',
+  'Spot': '聚光灯',
+  'Cone': '光锥角',
+  'Soft Porcelain': '柔瓷肌（Soft Porcelain）',
 }

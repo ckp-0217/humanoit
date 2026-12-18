@@ -774,4 +774,8 @@ export default {
   'A tailored panel has invalid coordinates.': '剪裁裁片包含无效坐标。',
   'A stocking support has no body weights.': '长筒袜支撑结构缺少身体权重。',
   'A stocking support is missing from the exported body.': '导出的身体模型中缺少长筒袜支撑结构。',
+  'Bias': '斜裁（Bias）',
+  'Double-buckle boots': '双扣短靴（Double-buckle boots）',
+  'Drop pendant': '吊坠项链（Drop pendant）',
+  'Underwear': '内衣',
 }

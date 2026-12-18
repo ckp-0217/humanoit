@@ -564,4 +564,6 @@ export default {
   'Use a clear photo between 32 × 16 pixels and 48 megapixels.': '请使用分辨率在 32 × 16 像素至 4800 万像素之间的清晰照片。',
   'Use a self-contained animation file.': '请使用独立的自包含动画文件。',
   'Use raw facial values between 0 and 1.': '请使用 0 到 1 之间的原始面部通道值。',
+  'Drag a dot to pose. Select a bone, then drag its ring to twist. Shift-drag to edit one side.': '拖拽圆点调整姿势；选中骨骼后拖拽圆环可扭转；按住 Shift 拖拽仅编辑单侧。',
+  'Indentation': '压痕深度',
 }

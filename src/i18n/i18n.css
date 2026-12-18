@@ -92,3 +92,13 @@ html[lang="zh-CN"] .library-entry {
 html[lang="zh-CN"] .choose button {
   font-size: 12px;
 }
+
+/* Narrow-viewport compact toggle labels overridden from editor.css */
+@container stage (max-width: 670px) {
+  html[lang="zh-CN"] .show-clothes .tlabel::after {
+    content: "服装";
+  }
+  html[lang="zh-CN"] .show-hair .tlabel::after {
+    content: "头发";
+  }
+}

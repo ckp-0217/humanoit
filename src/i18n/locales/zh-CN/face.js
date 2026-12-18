@@ -1084,4 +1084,10 @@ export default {
   'facial mesh': '面部网格',
   '· Safety limited': '· 已受安全限制',
   'Wrong face revision.': '面部修订版本不匹配。',
+  'Q for screen, W for move, E for rotate, R for scale. Shift-drag adjusts depth.': 'Q 屏幕空间，W 移动，E 旋转，R 缩放；按住 Shift 拖拽调节深度。',
+  'Nose tip': '鼻尖',
+  'Simulated action': '模拟动作',
+  'Drive': '驱动强度',
+  'Drag to rotate and scroll to zoom. Orange paths show activation. Preview only.': '拖拽旋转视角，滚轮缩放；橙色路径表示肌肉激活区域，仅作预览。',
+  'No blend sources assigned.': '未指定混合源。',
 }

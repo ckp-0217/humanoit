@@ -39,6 +39,7 @@ const VISUAL_OVERLAY_SELECTORS = [
   '.bal-mode button > span',
   '.bal-actions button > span',
   '.clothing-tools button > span',
+  '.garment-stats > span',
   'dialog.groom-clean .groom-row button > span',
   '#app[data-entry="face"] aside > div > button > span',
 ].join(',')
@@ -950,14 +951,15 @@ export function startDomI18n({dict, rules}) {
 
   // Translate `title` tooltips lazily on hover / focus so mounting 400+ sliders
   // or running 60fps preview updates costs 0ms and never ping-pongs with upstream code.
+  // NOTE: Do NOT call runSafe() / drainObservers() here — `title` is not observed by
+  // bodyObserver, and calling takeRecords() during pointerover would discard undelivered
+  // DOM additions from dialogs/panels that just mounted under the cursor!
   function translateHoveredTooltip(event) {
-    if (locale !== 'zh-CN') return
+    if (locale !== 'zh-CN' || applying) return
     const target = event.target?.closest?.('[title]')
     if (!target || oscillatingNodes.has(target) || target.closest(SKIP_ANCESTOR_SELECTOR)) return
     if (!isInHumanoitRoot(target)) return
-    runSafe(() => {
-      translateSingleAttr(target, 'title')
-    })
+    translateSingleAttr(target, 'title')
   }
   document.addEventListener('pointerover', translateHoveredTooltip, {passive: true, capture: true})
   document.addEventListener('focusin', translateHoveredTooltip, {passive: true, capture: true})

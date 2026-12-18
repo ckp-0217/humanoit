@@ -118,4 +118,9 @@ export default {
   'Hanging straps': '垂坠绑带',
   'Metallic': '金属度',
   'Waist belt': '腰带',
+  'EyeLeft': '左眼（EyeLeft）',
+  'EyeRight': '右眼（EyeRight）',
+  'EyeShell': '眼壳（EyeShell）',
+  'LacrimalFluid': '泪液层（LacrimalFluid）',
+  'EyelashesHiLods': '高模睫毛（EyelashesHiLods）',
 }
